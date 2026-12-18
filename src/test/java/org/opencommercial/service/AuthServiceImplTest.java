@@ -6,8 +6,8 @@ import org.opencommercial.model.Rol;
 import org.opencommercial.model.TokenAccesoExcluido;
 import org.opencommercial.repository.TokenAccesoExcluidoRepository;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
+import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.boot.restclient.autoconfigure.RestClientAutoConfiguration;
 import org.springframework.context.MessageSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -30,22 +30,16 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 @ExtendWith(SpringExtension.class)
-@ContextConfiguration(classes = {AuthServiceImpl.class, MessageSource.class, AuthServiceImplTest.ClientConfig.class})
+@ContextConfiguration(classes = {AuthServiceImpl.class, MessageSource.class})
+@ImportAutoConfiguration(RestClientAutoConfiguration.class)
 @TestPropertySource(locations = "classpath:application.properties")
 class AuthServiceImplTest {
 
   @MockitoBean TokenAccesoExcluidoRepository tokenAccesoExcluidoRepository;
   @MockitoBean MessageSource messageSource;
 
-  @TestConfiguration
-  static class ClientConfig {
-    @Bean
-    RestClient.Builder restClientBuilder() {
-      return RestClient.builder();
-    }
-  }
-
   @Autowired AuthServiceImpl authService;
+  @Autowired RestClient.Builder restClientBuilder;
   static final String BEARER_TOKEN_PREFIX = "Bearer";
 
   @Test
@@ -75,7 +69,7 @@ class AuthServiceImplTest {
 
   @Test
   void shouldValidarRecaptchaConRestClient() {
-    var builder = RestClient.builder();
+    var builder = restClientBuilder;
     var server = MockRestServiceServer.bindTo(builder).build();
     var service = new AuthServiceImpl(
         builder, messageSource, tokenAccesoExcluidoRepository);
