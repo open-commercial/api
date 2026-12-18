@@ -19,10 +19,10 @@ public class GastoRepositoryImpl implements GastoRepositoryCustom {
     QGasto qGasto = QGasto.gasto;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-      .select(qGasto.monto.sum())
+      .select(qGasto.monto.sumBigDecimal())
       .from(qGasto)
       .where(builder)
       .fetch()
-      .get(0);
+      .getFirst();
   }
 }

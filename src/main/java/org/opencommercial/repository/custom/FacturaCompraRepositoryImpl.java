@@ -19,11 +19,11 @@ public class FacturaCompraRepositoryImpl implements FacturaCompraRepositoryCusto
     QFacturaCompra qFacturaCompra = QFacturaCompra.facturaCompra;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-        .select(qFacturaCompra.total.sum())
+        .select(qFacturaCompra.total.sumBigDecimal())
         .from(qFacturaCompra)
         .where(builder)
         .fetch()
-        .get(0);
+        .getFirst();
   }
 
   @Override
@@ -36,10 +36,10 @@ public class FacturaCompraRepositoryImpl implements FacturaCompraRepositoryCusto
     }
     builder.and(rsPredicate);
     return queryFactory
-        .select(qFacturaCompra.iva105Neto.add(qFacturaCompra.iva21Neto).sum())
+        .select(qFacturaCompra.iva105Neto.add(qFacturaCompra.iva21Neto).sumBigDecimal())
         .from(qFacturaCompra)
         .where(builder)
         .fetch()
-        .get(0);
+        .getFirst();
   }
 }

@@ -17,14 +17,14 @@ public class CajaRepositoryImpl implements CajaRepositoryCustom {
     public BigDecimal getSaldoSistemaCajas(BooleanBuilder builder) {
         QCaja qcaja = QCaja.caja;
         JPAQueryFactory queryFactory = new JPAQueryFactory(em);
-        return queryFactory.select(qcaja.saldoSistema.sum()).from(qcaja).where(builder).fetch().get(0);
+        return queryFactory.select(qcaja.saldoSistema.sumBigDecimal()).from(qcaja).where(builder).fetch().getFirst();
     }
 
     @Override
     public BigDecimal getSaldoRealCajas(BooleanBuilder builder) {
         QCaja qcaja = QCaja.caja;
         JPAQueryFactory queryFactory = new JPAQueryFactory(em);
-        return queryFactory.select(qcaja.saldoReal.sum()).from(qcaja).where(builder).fetch().get(0);
+        return queryFactory.select(qcaja.saldoReal.sumBigDecimal()).from(qcaja).where(builder).fetch().getFirst();
     }
 
 }

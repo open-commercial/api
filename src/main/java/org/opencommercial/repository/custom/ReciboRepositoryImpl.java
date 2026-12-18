@@ -19,10 +19,10 @@ public class ReciboRepositoryImpl implements ReciboRepositoryCustom {
     QRecibo qRecibo = QRecibo.recibo;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-      .select(qRecibo.monto.sum())
+      .select(qRecibo.monto.sumBigDecimal())
       .from(qRecibo)
       .where(builder)
       .fetch()
-      .get(0);
+      .getFirst();
   }
 }

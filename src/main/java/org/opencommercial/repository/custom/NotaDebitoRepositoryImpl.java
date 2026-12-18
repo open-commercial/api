@@ -19,16 +19,15 @@ public class NotaDebitoRepositoryImpl implements NotaDebitoRepositoryCustom {
         QNotaDebito qNotaDebito = QNotaDebito.notaDebito;
         JPAQueryFactory queryFactory = new JPAQueryFactory(em);
         return queryFactory
-                .select(qNotaDebito.total.sum())
+                .select(qNotaDebito.total.sumBigDecimal())
                 .from(qNotaDebito)
                 .where(builder)
                 .fetch()
-                .get(0);
+                .getFirst();
     }
 
     @Override
-    public BigDecimal calcularIVADebito(
-            BooleanBuilder builder, TipoDeComprobante[] tipoComprobantes) {
+    public BigDecimal calcularIVADebito(BooleanBuilder builder, TipoDeComprobante[] tipoComprobantes) {
         QNotaDebito qNotaDebito = QNotaDebito.notaDebito;
         JPAQueryFactory queryFactory = new JPAQueryFactory(em);
         BooleanBuilder rsPredicate = new BooleanBuilder();
@@ -37,10 +36,10 @@ public class NotaDebitoRepositoryImpl implements NotaDebitoRepositoryCustom {
         }
         builder.and(rsPredicate);
         return queryFactory
-                .select(qNotaDebito.iva105Neto.add(qNotaDebito.iva21Neto).sum())
+                .select(qNotaDebito.iva105Neto.add(qNotaDebito.iva21Neto).sumBigDecimal())
                 .from(qNotaDebito)
                 .where(builder)
                 .fetch()
-                .get(0);
+                .getFirst();
     }
 }

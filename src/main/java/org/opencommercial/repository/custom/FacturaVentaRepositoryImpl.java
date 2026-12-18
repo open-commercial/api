@@ -21,7 +21,7 @@ public class FacturaVentaRepositoryImpl implements FacturaVentaRepositoryCustom 
     QFacturaVenta qFacturaVenta = QFacturaVenta.facturaVenta;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-        .select(qFacturaVenta.total.sum())
+        .select(qFacturaVenta.total.sumBigDecimal())
         .from(qFacturaVenta)
         .where(builder)
         .fetch()
@@ -38,7 +38,7 @@ public class FacturaVentaRepositoryImpl implements FacturaVentaRepositoryCustom 
     }
     builder.and(rsPredicate);
     return queryFactory
-        .select(qFacturaVenta.iva105Neto.add(qFacturaVenta.iva21Neto).sum())
+        .select(qFacturaVenta.iva105Neto.add(qFacturaVenta.iva21Neto).sumBigDecimal())
         .from(qFacturaVenta)
         .where(builder)
         .fetch()
@@ -51,7 +51,8 @@ public class FacturaVentaRepositoryImpl implements FacturaVentaRepositoryCustom 
     QRenglonFactura qRenglonFactura = QRenglonFactura.renglonFactura;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-        .select(qRenglonFactura.gananciaNeto.multiply(qRenglonFactura.cantidad).sum())
+        .select(
+            qRenglonFactura.gananciaNeto.multiply(qRenglonFactura.cantidad).sumBigDecimal())
         .from(qFacturaVenta)
         .leftJoin(qFacturaVenta.renglones, qRenglonFactura)
         .where(builder)

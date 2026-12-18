@@ -19,11 +19,11 @@ public class NotaCreditoRepositoryImpl implements NotaCreditoRepositoryCustom {
     QNotaCredito qNotaCredito = QNotaCredito.notaCredito;
     JPAQueryFactory queryFactory = new JPAQueryFactory(em);
     return queryFactory
-        .select(qNotaCredito.total.sum())
+        .select(qNotaCredito.total.sumBigDecimal())
         .from(qNotaCredito)
         .where(builder)
         .fetch()
-        .get(0);
+        .getFirst();
   }
 
   @Override
@@ -37,10 +37,10 @@ public class NotaCreditoRepositoryImpl implements NotaCreditoRepositoryCustom {
     }
     builder.and(rsPredicate);
     return queryFactory
-        .select(qNotaCredito.iva105Neto.add(qNotaCredito.iva21Neto).sum())
+        .select(qNotaCredito.iva105Neto.add(qNotaCredito.iva21Neto).sumBigDecimal())
         .from(qNotaCredito)
         .where(builder)
         .fetch()
-        .get(0);
+        .getFirst();
   }
 }
