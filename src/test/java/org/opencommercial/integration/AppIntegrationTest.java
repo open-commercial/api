@@ -1,7 +1,6 @@
 package org.opencommercial.integration;
 
 import org.apache.commons.io.IOUtils;
-import org.jspecify.annotations.NonNull;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.opencommercial.integration.model.*;
@@ -9,39 +8,35 @@ import org.opencommercial.model.*;
 import org.opencommercial.model.criteria.*;
 import org.opencommercial.model.dto.*;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.resttestclient.TestRestTemplate;
-import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.MessageSource;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.HttpRequest;
-import org.springframework.http.client.ClientHttpRequestExecution;
-import org.springframework.http.client.ClientHttpRequestInterceptor;
-import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
-import org.springframework.web.client.ResponseErrorHandler;
+import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.databind.json.JsonMapper;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
-import java.io.IOException;
 import java.math.BigDecimal;
-import java.net.URI;
 import java.nio.charset.Charset;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @ExtendWith(SpringExtension.class)
 @Testcontainers
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@AutoConfigureTestRestTemplate
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 @TestPropertySource(locations = "/application.properties")
 class AppIntegrationTest {
@@ -49,15 +44,17 @@ class AppIntegrationTest {
   String token;
   static final BigDecimal CIEN = new BigDecimal("100");
 
-  @Autowired TestRestTemplate restTemplate;
+  @LocalServerPort int port;
+  ApiTestClient apiClient;
   @Autowired MessageSource messageSource;
+  @Autowired JsonMapper jsonMapper;
 
   @Container
   @ServiceConnection
   static MySQLContainer mySQLContainer = new MySQLContainer("mysql:8.3.0");
 
   void iniciarSesionComoAdministrador() {
-    this.token = restTemplate.postForEntity("/api/v1/login",
+    this.token = apiClient.postForEntity("/api/v1/login",
                                             new Credencial("dueño", "dueño123"),
                                             String.class)
                               .getBody();
@@ -66,42 +63,14 @@ class AppIntegrationTest {
 
   @BeforeEach
   void setup() {
-    // Interceptor de RestTemplate para JWT
-    var interceptors = new ArrayList<ClientHttpRequestInterceptor>();
-    interceptors.add(
-            (HttpRequest request, byte[] body, ClientHttpRequestExecution execution) -> {
-              request.getHeaders().set("Authorization", "Bearer " + token);
-              return execution.execute(request, body);
-            });
-    restTemplate.getRestTemplate().setInterceptors(interceptors);
-    restTemplate.getRestTemplate()
-                .setErrorHandler(
-                    new ResponseErrorHandler() {
-
-                      @Override
-                      public boolean hasError(@NonNull ClientHttpResponse response) throws IOException {
-                        return (response.getStatusCode().is4xxClientError() || response.getStatusCode().is5xxServerError());
-                      }
-
-                      @Override
-                      public void handleError(@NonNull URI url, @NonNull HttpMethod method, @NonNull ClientHttpResponse response) throws IOException {
-                        String mensaje = IOUtils.toString(response.getBody(), Charset.defaultCharset());
-                        throw new RestClientResponseException(
-                                mensaje,
-                                response.getStatusCode(),
-                                response.getStatusText(),
-                                response.getHeaders(),
-                                null,
-                                Charset.defaultCharset());
-                      }
-                    });
+    apiClient = new ApiTestClient(port, () -> token, jsonMapper);
   }
 
   @Test
   @DisplayName("Iniciar actividad con una nueva sucursal y un usuario Administrador")
   @Order(1)
   void iniciarActividadComercial() {
-    this.token = restTemplate.postForEntity("/api/v1/login",
+    this.token = apiClient.postForEntity("/api/v1/login",
                     new Credencial("test", "test"),
                     String.class)
             .getBody();
@@ -114,9 +83,9 @@ class AppIntegrationTest {
             .email("liderDeLaEmpresa@yahoo.com.br")
             .roles(new ArrayList<>(Collections.singletonList(Rol.ADMINISTRADOR)))
             .build();
-    usuario = restTemplate.postForObject("/api/v1/usuarios", usuario, UsuarioTest.class);
+    usuario = apiClient.postForObject("/api/v1/usuarios", usuario, UsuarioTest.class);
     usuario.setHabilitado(true);
-    restTemplate.put("/api/v1/usuarios", usuario);
+    apiClient.put("/api/v1/usuarios", usuario);
     this.iniciarSesionComoAdministrador();
     var nuevaSucursal =
             NuevaSucursalTest.builder()
@@ -126,7 +95,7 @@ class AppIntegrationTest {
                     .idFiscal(20311023188L)
                     .ubicacion(UbicacionDTO.builder().idLocalidad(1L).idProvincia(1L).build())
                     .build();
-    var sucursalRecuperada = restTemplate.postForObject("/api/v1/sucursales", nuevaSucursal, SucursalTest.class);
+    var sucursalRecuperada = apiClient.postForObject("/api/v1/sucursales", nuevaSucursal, SucursalTest.class);
     assertEquals(nuevaSucursal.getNombre(), sucursalRecuperada.getNombre());
     assertEquals(nuevaSucursal.getLema(), sucursalRecuperada.getLema());
     assertEquals(nuevaSucursal.getCategoriaIVA(), sucursalRecuperada.getCategoriaIVA());
@@ -137,22 +106,22 @@ class AppIntegrationTest {
     assertEquals(nuevaSucursal.getTelefono(), sucursalRecuperada.getTelefono());
     assertEquals(nuevaSucursal.getUbicacion().getIdLocalidad(), sucursalRecuperada.getUbicacion().getIdLocalidad());
     ConfiguracionSucursal configuracionSucursal =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/" + sucursalRecuperada.getIdSucursal(),
                     ConfiguracionSucursal.class);
     configuracionSucursal.setPuntoDeRetiro(true);
     configuracionSucursal.setPredeterminada(true);
-    restTemplate.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
-    configuracionSucursal = restTemplate.getForObject(
+    apiClient.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
+    configuracionSucursal = apiClient.getForObject(
             "/api/v1/configuraciones-sucursal/" + sucursalRecuperada.getIdSucursal(),
             ConfiguracionSucursal.class);
     assertTrue(configuracionSucursal.isPuntoDeRetiro());
     assertTrue(configuracionSucursal.isPredeterminada());
     configuracionSucursal.setFacturaElectronicaHabilitada(false);
     configuracionSucursal.setNroPuntoDeVentaAfip(2);
-    restTemplate.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
+    apiClient.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
     ConfiguracionSucursal configuracionSucursalActualizada =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/" + sucursalRecuperada.getIdSucursal(),
                     ConfiguracionSucursal.class);
     assertEquals(configuracionSucursal, configuracionSucursalActualizada);
@@ -163,7 +132,7 @@ class AppIntegrationTest {
   @Order(2)
   void testEscenarioAbrirCaja() {
     this.iniciarSesionComoAdministrador();
-    var cajaAbierta = restTemplate.postForObject(
+    var cajaAbierta = apiClient.postForObject(
             "/api/v1/cajas/apertura/sucursales/1?saldoApertura=1000", null, Caja.class);
     assertEquals(EstadoCaja.ABIERTA, cajaAbierta.getEstado());
     assertEquals(new BigDecimal("1000"), cajaAbierta.getSaldoApertura());
@@ -174,14 +143,14 @@ class AppIntegrationTest {
             .idFormaDePago(1L)
             .idSucursal(1L)
             .build();
-    List<SucursalTest> sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    List<SucursalTest> sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertFalse(sucursales.isEmpty());
     assertEquals(1, sucursales.size());
-    restTemplate.postForObject("/api/v1/gastos", nuevoGasto, Gasto.class);
+    apiClient.postForObject("/api/v1/gastos", nuevoGasto, Gasto.class);
     BusquedaGastoCriteria criteria = BusquedaGastoCriteria.builder().idSucursal(1L).build();
     HttpEntity<BusquedaGastoCriteria> requestEntity = new HttpEntity<>(criteria);
     PaginaRespuestaRest<Gasto> resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/gastos/busqueda/criteria",
                 HttpMethod.POST,
@@ -205,13 +174,13 @@ class AppIntegrationTest {
             .categoriaIVA(CategoriaIVA.RESPONSABLE_INSCRIPTO)
             .razonSocial("Chamaco S.R.L.")
             .build();
-    var proveedorRecuperado = restTemplate.postForObject("/api/v1/proveedores", proveedor, ProveedorTest.class);
+    var proveedorRecuperado = apiClient.postForObject("/api/v1/proveedores", proveedor, ProveedorTest.class);
     assertEquals(proveedor, proveedorRecuperado);
     RubroTest rubro = RubroTest.builder().nombre("Ferreteria").build();
-    RubroTest rubroDadoDeAlta = restTemplate.postForObject("/api/v1/rubros", rubro, RubroTest.class);
+    RubroTest rubroDadoDeAlta = apiClient.postForObject("/api/v1/rubros", rubro, RubroTest.class);
     assertEquals(rubro, rubroDadoDeAlta);
     var medida = MedidaTest.builder().nombre("Metro").build();
-    var medidaDadaDeAlta = restTemplate.postForObject("/api/v1/medidas", medida, MedidaTest.class);
+    var medidaDadaDeAlta = apiClient.postForObject("/api/v1/medidas", medida, MedidaTest.class);
     assertEquals(medida, medidaDadaDeAlta);
     NuevoProductoDTO nuevoProductoUno =
         NuevoProductoDTO.builder()
@@ -267,8 +236,8 @@ class AppIntegrationTest {
             .porcentajeBonificacionPrecio(BigDecimal.TEN)
             .paraCatalogo(true)
             .build();
-    SucursalTest sucursal = restTemplate.getForObject("/api/v1/sucursales/1", SucursalTest.class);
-    restTemplate.postForObject(
+    SucursalTest sucursal = apiClient.getForObject("/api/v1/sucursales/1", SucursalTest.class);
+    apiClient.postForObject(
             "/api/v1/productos?idMedida=" + medidaDadaDeAlta.getIdMedida()
             + "&idRubro=" + rubroDadoDeAlta.getIdRubro()
             + "&idProveedor=" + proveedorRecuperado.getIdProveedor()
@@ -279,7 +248,7 @@ class AppIntegrationTest {
         BusquedaProductoCriteria.builder().descripcion("Ventilador").build();
     HttpEntity<BusquedaProductoCriteria> requestEntity = new HttpEntity<>(criteria);
     PaginaRespuestaRest<ProductoTest> resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -303,7 +272,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("0E-15"), productosRecuperados.getFirst().getPorcentajeBonificacionOferta());
     assertEquals(new BigDecimal("20.000000000000000"), productosRecuperados.getFirst().getPorcentajeBonificacionPrecio());
     assertEquals(new BigDecimal("968.000000000000000"), productosRecuperados.getFirst().getPrecioBonificado());
-    restTemplate.postForObject(
+    apiClient.postForObject(
             "/api/v1/productos?idMedida=" + medidaDadaDeAlta.getIdMedida()
             + "&idRubro=" + rubroDadoDeAlta.getIdRubro()
             + "&idProveedor=" + proveedorRecuperado.getIdProveedor()
@@ -313,7 +282,7 @@ class AppIntegrationTest {
     criteria = BusquedaProductoCriteria.builder().descripcion("Reflector").build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -336,7 +305,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("0E-15"), productosRecuperados.getFirst().getPorcentajeBonificacionOferta());
     assertEquals(new BigDecimal("20.000000000000000"), productosRecuperados.getFirst().getPorcentajeBonificacionPrecio());
     assertEquals(new BigDecimal("884.000000000000000"), productosRecuperados.getFirst().getPrecioBonificado());
-    restTemplate.postForObject(
+    apiClient.postForObject(
             "/api/v1/productos?idMedida=" + medidaDadaDeAlta.getIdMedida()
             + "&idRubro=" + rubroDadoDeAlta.getIdRubro()
             + "&idProveedor=" + proveedorRecuperado.getIdProveedor()
@@ -346,7 +315,7 @@ class AppIntegrationTest {
     criteria = BusquedaProductoCriteria.builder().descripcion("Canilla").build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -373,7 +342,7 @@ class AppIntegrationTest {
     criteria = BusquedaProductoCriteria.builder().build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -406,7 +375,7 @@ class AppIntegrationTest {
             .descuentoPorcentaje(new BigDecimal("25"))
             .fecha(LocalDateTime.now())
             .build();
-    restTemplate.postForObject("/api/v1/facturas/compras", nuevaFacturaCompraDTO, FacturaCompra[].class);
+    apiClient.postForObject("/api/v1/facturas/compras", nuevaFacturaCompraDTO, FacturaCompra[].class);
     BusquedaFacturaCompraCriteria criteriaCompra =
         BusquedaFacturaCompraCriteria.builder()
             .idSucursal(1L)
@@ -414,7 +383,7 @@ class AppIntegrationTest {
             .build();
     HttpEntity<BusquedaFacturaCompraCriteria> requestEntityCompra = new HttpEntity<>(criteriaCompra);
     PaginaRespuestaRest<FacturaCompraTest> resultadoBusquedaCompra =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/facturas/compras/busqueda/criteria",
                 HttpMethod.POST,
@@ -435,7 +404,7 @@ class AppIntegrationTest {
     assertEquals(proveedorRecuperado.getRazonSocial(), facturasRecuperadas.getFirst().getRazonSocialProveedor());
     assertEquals(sucursal.getNombre(), facturasRecuperadas.getFirst().getNombreSucursal());
     assertEquals(new BigDecimal("-554.540000000000000"),
-        restTemplate.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo", BigDecimal.class));
+        apiClient.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo", BigDecimal.class));
     var recibo =
         ReciboTest.builder()
             .monto(554.54)
@@ -445,17 +414,17 @@ class AppIntegrationTest {
             .idFormaDePago(2L)
             .build();
     var reciboRecuperado =
-        restTemplate.postForObject("/api/v1/recibos/proveedores", recibo, ReciboTest.class);
+        apiClient.postForObject("/api/v1/recibos/proveedores", recibo, ReciboTest.class);
     assertEquals(recibo, reciboRecuperado);
     assertEquals(
         0.0,
-        restTemplate
+        apiClient
             .getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo", BigDecimal.class)
             .doubleValue());
     criteria = BusquedaProductoCriteria.builder().build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -475,12 +444,12 @@ class AppIntegrationTest {
   void testEscenarioCompraEscenario2() {
     this.iniciarSesionComoAdministrador();
     assertEquals(0.0,
-            restTemplate.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo",
+            apiClient.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo",
             BigDecimal.class).doubleValue());
     BusquedaProductoCriteria criteria = BusquedaProductoCriteria.builder().descripcion("Ventilador").build();
     HttpEntity<BusquedaProductoCriteria> requestEntity = new HttpEntity<>(criteria);
     PaginaRespuestaRest<ProductoTest> resultadoBusqueda =
-            restTemplate
+            apiClient
                     .exchange(
                             "/api/v1/productos/busqueda/criteria/sucursales/1",
                             HttpMethod.POST,
@@ -499,7 +468,7 @@ class AppIntegrationTest {
     HttpEntity<BusquedaFacturaCompraCriteria> requestEntityCompra =
             new HttpEntity<>(criteriaCompra);
     PaginaRespuestaRest<FacturaCompra> resultadoBusquedaCompra =
-            restTemplate
+            apiClient
                     .exchange(
                             "/api/v1/facturas/compras/busqueda/criteria",
                             HttpMethod.POST,
@@ -509,7 +478,7 @@ class AppIntegrationTest {
     assertNotNull(resultadoBusquedaCompra);
     List<FacturaCompra> facturasRecuperadas = resultadoBusquedaCompra.getContent();
     assertEquals(1, facturasRecuperadas.size());
-    List<RenglonFacturaTest> renglonesFacturaCompra = Arrays.asList(restTemplate.getForObject("/api/v1/facturas/" +
+    List<RenglonFacturaTest> renglonesFacturaCompra = Arrays.asList(apiClient.getForObject("/api/v1/facturas/" +
             facturasRecuperadas.getFirst().getIdFactura() + "/renglones", RenglonFacturaTest[].class));
     NuevaNotaCreditoDeFacturaDTO nuevaNotaCreditoDeFacturaDTO = NuevaNotaCreditoDeFacturaDTO
             .builder()
@@ -519,14 +488,14 @@ class AppIntegrationTest {
             .modificaStock(true)
             .motivo("Unidad Fallada")
             .build();
-    var notaCredito = restTemplate.postForObject("/api/v1/notas/credito/factura", nuevaNotaCreditoDeFacturaDTO, NotaCreditoTest.class);
+    var notaCredito = apiClient.postForObject("/api/v1/notas/credito/factura", nuevaNotaCreditoDeFacturaDTO, NotaCreditoTest.class);
     assertEquals(Movimiento.COMPRA, notaCredito.getMovimiento());
     assertEquals(notaCredito.getIdFacturaCompra(), facturasRecuperadas.getFirst().getIdFactura());
     assertEquals(1L, notaCredito.getIdNota());
-    assertEquals(82.28, restTemplate.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo",
+    assertEquals(82.28, apiClient.getForObject("/api/v1/cuentas-corriente/proveedores/1/saldo",
             BigDecimal.class).doubleValue());
     resultadoBusqueda =
-            restTemplate
+            apiClient
                     .exchange(
                             "/api/v1/productos/busqueda/criteria/sucursales/1",
                             HttpMethod.POST,
@@ -548,7 +517,7 @@ class AppIntegrationTest {
     HttpEntity<BusquedaProveedorCriteria> requestEntityParaProveedores =
         new HttpEntity<>(criteriaParaProveedores);
     PaginaRespuestaRest<Proveedor> resultadoBusquedaProveedor =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/proveedores/busqueda/criteria",
                 HttpMethod.POST,
@@ -564,7 +533,7 @@ class AppIntegrationTest {
             .build();
     HttpEntity<BusquedaReciboCriteria> requestEntity = new HttpEntity<>(criteriaParaRecibos);
     PaginaRespuestaRest<Recibo> resultadoBusquedaRecibo =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/recibos/busqueda/criteria",
                 HttpMethod.POST,
@@ -582,10 +551,10 @@ class AppIntegrationTest {
             .tipoDeComprobante(TipoDeComprobante.NOTA_DEBITO_A)
             .build();
 //    NotaDebito notaDebitoCalculada =
-//        restTemplate.postForObject(
+//        apiClient.postForObject(
 //            "/api/v1/notas/debito/calculos", nuevaNotaDebitoDeReciboDTO, NotaDebito.class);
 //    NotaDebito notaDebitoGuardada =
-        restTemplate.postForObject("/api/v1/notas/debito", nuevaNotaDebitoDeReciboDTO, NotaDebitoTest.class);
+        apiClient.postForObject("/api/v1/notas/debito", nuevaNotaDebitoDeReciboDTO, NotaDebitoTest.class);
     BusquedaNotaCriteria criteriaNota =
             BusquedaNotaCriteria.builder()
                     .idSucursal(1L)
@@ -593,14 +562,14 @@ class AppIntegrationTest {
                     .build();
     HttpEntity<BusquedaNotaCriteria> requestEntityNota = new HttpEntity<>(criteriaNota);
     PaginaRespuestaRest<NotaDebito> resultadoBusquedaNota =
-            restTemplate.exchange("/api/v1/notas/debito/busqueda/criteria", HttpMethod.POST,
+            apiClient.exchange("/api/v1/notas/debito/busqueda/criteria", HttpMethod.POST,
                     requestEntityNota, new ParameterizedTypeReference<PaginaRespuestaRest<NotaDebito>>() {})
                     .getBody();
     assertNotNull(resultadoBusquedaNota);
     List<NotaDebito> notasRecuperadas = resultadoBusquedaNota.getContent();
     List<RenglonNotaDebitoTest> renglones =
             Arrays.asList(
-                    restTemplate.getForObject(
+                    apiClient.getForObject(
                             "/api/v1/notas/renglones/debito/" + notasRecuperadas.getFirst().getIdNota(),
                             RenglonNotaDebitoTest[].class));
     assertNotNull(renglones);
@@ -625,19 +594,19 @@ class AppIntegrationTest {
   @Order(6)
   void testEscenarioAltaDeProducto() {
     this.iniciarSesionComoAdministrador();
-    var medidas = Arrays.asList(restTemplate.getForObject("/api/v1/medidas", MedidaTest[].class));
+    var medidas = Arrays.asList(apiClient.getForObject("/api/v1/medidas", MedidaTest[].class));
     assertFalse(medidas.isEmpty());
     assertEquals(1, medidas.size());
-    var rubros = Arrays.asList(restTemplate.getForObject("/api/v1/rubros", RubroTest[].class));
+    var rubros = Arrays.asList(apiClient.getForObject("/api/v1/rubros", RubroTest[].class));
     assertFalse(rubros.isEmpty());
     assertEquals(1, rubros.size());
-    var sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    var sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertFalse(sucursales.isEmpty());
     assertEquals(1, sucursales.size());
     BusquedaProveedorCriteria criteriaParaProveedores = BusquedaProveedorCriteria.builder().build();
     HttpEntity<BusquedaProveedorCriteria> requestEntityParaProveedores = new HttpEntity<>(criteriaParaProveedores);
     PaginaRespuestaRest<Proveedor> resultadoBusquedaProveedor =
-            restTemplate.exchange("/api/v1/proveedores/busqueda/criteria", HttpMethod.POST,
+            apiClient.exchange("/api/v1/proveedores/busqueda/criteria", HttpMethod.POST,
                     requestEntityParaProveedores, new ParameterizedTypeReference<PaginaRespuestaRest<Proveedor>>() {})
                     .getBody();
     assertNotNull(resultadoBusquedaProveedor);
@@ -663,7 +632,7 @@ class AppIntegrationTest {
             .paraCatalogo(true)
             .build();
     var productoGuardado =
-        restTemplate.postForObject(
+        apiClient.postForObject(
             "/api/v1/productos?idMedida=" + medidas.getFirst().getIdMedida()
                 + "&idRubro=" + rubros.getFirst().getIdRubro()
                 + "&idProveedor=" + proveedoresRecuperados.getFirst().getIdProveedor(),
@@ -687,7 +656,7 @@ class AppIntegrationTest {
             .roles(new ArrayList<>(Collections.singletonList(Rol.COMPRADOR)))
             .habilitado(true)
             .build();
-    var credencialDadaDeAlta = restTemplate.postForObject("/api/v1/usuarios", credencial, UsuarioTest.class);
+    var credencialDadaDeAlta = apiClient.postForObject("/api/v1/usuarios", credencial, UsuarioTest.class);
     credencialDadaDeAlta.setHabilitado(true);
     assertEquals(credencial, credencialDadaDeAlta);
     var cliente =
@@ -702,10 +671,10 @@ class AppIntegrationTest {
             .email("correoparapagos@gmail.com")
             .puedeComprarAPlazo(true)
             .build();
-    var clienteRecuperado = restTemplate.postForObject("/api/v1/clientes", cliente, ClienteTest.class);
+    var clienteRecuperado = apiClient.postForObject("/api/v1/clientes", cliente, ClienteTest.class);
     assertEquals(cliente, clienteRecuperado);
-    var productoUno = restTemplate.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
-    var productoDos = restTemplate.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
+    var productoUno = apiClient.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
+    var productoDos = apiClient.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("13.000000000000000"), productoUno.getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("12.000000000000000"), productoDos.getCantidadTotalEnSucursales());
     List<NuevoRenglonPedidoDTO> renglonesPedidoDTO = new ArrayList<>();
@@ -728,9 +697,9 @@ class AppIntegrationTest {
             .idCliente(clienteRecuperado.getIdCliente())
             .tipoDeEnvio(TipoDeEnvio.RETIRO_EN_SUCURSAL)
             .build();
-    var pedidoRecuperado = restTemplate.postForObject("/api/v1/pedidos", pedidoDTO, PedidoTest.class);
-    productoUno = restTemplate.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
-    productoDos = restTemplate.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
+    var pedidoRecuperado = apiClient.postForObject("/api/v1/pedidos", pedidoDTO, PedidoTest.class);
+    productoUno = apiClient.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
+    productoDos = apiClient.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("8.000000000000000"), productoUno.getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("10.000000000000000"), productoDos.getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("5.000000000000000"), productoUno.getCantidadReservada());
@@ -738,7 +707,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("5947.200000000000000"), pedidoRecuperado.getTotal());
     assertEquals(EstadoPedido.ABIERTO, pedidoRecuperado.getEstado());
     List<RenglonPedidoTest> renglonesDelPedido =
-            Arrays.asList(restTemplate.getForObject(
+            Arrays.asList(apiClient.getForObject(
                     "/api/v1/pedidos/" + pedidoRecuperado.getIdPedido() + "/renglones",
                     RenglonPedidoTest[].class));
     assertEquals(2, renglonesDelPedido.size());
@@ -768,7 +737,7 @@ class AppIntegrationTest {
     BusquedaPedidoCriteria criteria = BusquedaPedidoCriteria.builder().idSucursal(1L).build();
     HttpEntity<BusquedaPedidoCriteria> requestEntity = new HttpEntity<>(criteria);
     var resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -780,7 +749,7 @@ class AppIntegrationTest {
     assertEquals(1, pedidosRecuperados.size());
     List<RenglonPedidoTest> renglonesPedidos =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/pedidos/" + pedidosRecuperados.getFirst().getIdPedido() + "/renglones",
                 RenglonPedidoTest[].class));
     assertNotNull(renglonesPedidos);
@@ -805,14 +774,14 @@ class AppIntegrationTest {
             .idCliente(pedidosRecuperados.getFirst().getCliente().getIdCliente())
             .tipoDeEnvio(TipoDeEnvio.RETIRO_EN_SUCURSAL)
             .build();
-    restTemplate.put("/api/v1/pedidos", pedidoDTO);
-    var productoDos = restTemplate.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
+    apiClient.put("/api/v1/pedidos", pedidoDTO);
+    var productoDos = apiClient.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("9.000000000000000"), productoDos.getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("3.000000000000000"), productoDos.getCantidadReservada());
     criteria = BusquedaPedidoCriteria.builder().idSucursal(1L).build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -825,7 +794,7 @@ class AppIntegrationTest {
     assertEquals(EstadoPedido.ABIERTO, pedidosRecuperados.getFirst().getEstado());
     var renglonesDelPedido =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/pedidos/" + pedidosRecuperados.getFirst().getIdPedido() + "/renglones",
                 RenglonPedidoTest[].class));
     assertEquals(3, renglonesDelPedido.size());
@@ -863,7 +832,7 @@ class AppIntegrationTest {
     BusquedaPedidoCriteria criteria = BusquedaPedidoCriteria.builder().idSucursal(1L).build();
     HttpEntity<BusquedaPedidoCriteria> requestEntity = new HttpEntity<>(criteria);
     var resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -875,7 +844,7 @@ class AppIntegrationTest {
     assertEquals(1, pedidosRecuperados.size());
     var renglones =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/facturas/ventas/renglones/pedidos/"
                     + pedidosRecuperados.getFirst().getIdPedido()
                     + "?tipoDeComprobante=FACTURA_A",
@@ -913,7 +882,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("1234.751000000000000"), renglones.get(2).getGananciaNeto());
     assertEquals(new BigDecimal("133644.020000000000000000000000000000"), renglones.get(2).getImporteAnterior());
     assertEquals(new BigDecimal("108850.329000000000000000000000000000"), renglones.get(2).getImporte());
-    var cliente = restTemplate.getForObject("/api/v1/clientes/1", ClienteTest.class);
+    var cliente = apiClient.getForObject("/api/v1/clientes/1", ClienteTest.class);
     assertNotNull(cliente);
     int[] indices = new int[] {0};
     NuevaFacturaVentaDTO nuevaFacturaVentaDTO =
@@ -925,34 +894,34 @@ class AppIntegrationTest {
             .descuentoPorcentaje(new BigDecimal("25"))
             .indices(indices)
             .build();
-    var facturas = restTemplate.postForObject(
+    var facturas = apiClient.postForObject(
             "/api/v1/facturas/ventas/pedidos/" + pedidosRecuperados.getFirst().getIdPedido(),
             nuevaFacturaVentaDTO, FacturaVentaTest[].class);
-    var productoUno = restTemplate.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
+    var productoUno = apiClient.getForObject("/api/v1/productos/1/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("8.000000000000000"), productoUno.getCantidadTotalEnSucursales());
-    var productoDos = restTemplate.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
+    var productoDos = apiClient.getForObject("/api/v1/productos/2/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("9.000000000000000"), productoDos.getCantidadTotalEnSucursales());
-    var productoTres = restTemplate.getForObject("/api/v1/productos/3/sucursales/1", ProductoTest.class);
+    var productoTres = apiClient.getForObject("/api/v1/productos/3/sucursales/1", ProductoTest.class);
     assertEquals(new BigDecimal("0E-15"), productoTres.getCantidadTotalEnSucursales());
     assertEquals(2, facturas.length);
     assertEquals(TipoDeComprobante.FACTURA_A, facturas[1].getTipoComprobante());
     assertEquals(TipoDeComprobante.FACTURA_X, facturas[0].getTipoComprobante());
     //assertNotEquals(0L, facturas[1].getCae());
     assertNotNull(
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/facturas/ventas/" + facturas[0].getIdFactura() + "/reporte",
             byte[].class));
     assertNotNull(
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/facturas/ventas/" + facturas[1].getIdFactura() + "/reporte",
             byte[].class));
     assertEquals(cliente.getNombreFiscal(), facturas[0].getNombreFiscalCliente());
-    SucursalTest sucursal = restTemplate.getForObject("/api/v1/sucursales/1", SucursalTest.class);
+    SucursalTest sucursal = apiClient.getForObject("/api/v1/sucursales/1", SucursalTest.class);
     assertNotNull(sucursal);
     assertEquals(sucursal.getNombre(), facturas[0].getNombreSucursal());
     assertEquals(cliente.getNombreFiscal(), facturas[1].getNombreFiscalCliente());
     assertEquals(sucursal.getNombre(), facturas[1].getNombreSucursal());
-    UsuarioTest credencial = restTemplate.getForObject("/api/v1/usuarios/2", UsuarioTest.class);
+    UsuarioTest credencial = apiClient.getForObject("/api/v1/usuarios/2", UsuarioTest.class);
     assertNotNull(credencial);
     assertEquals(credencial.getNombre() + " " + credencial.getApellido() + " (" + credencial.getUsername() + ")",
             facturas[0].getNombreUsuario());
@@ -978,12 +947,12 @@ class AppIntegrationTest {
             facturas[1].getTotal());
     var renglonesFacturaUno =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/facturas/" + facturas[0].getIdFactura() + "/renglones",
                 RenglonFacturaTest[].class));
     var renglonesFacturaDos =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/facturas/" + facturas[1].getIdFactura() + "/renglones",
                 RenglonFacturaTest[].class));
     assertEquals(2.0, renglonesFacturaUno.getFirst().getCantidad().doubleValue());
@@ -992,7 +961,7 @@ class AppIntegrationTest {
     assertEquals(10.000000000000000, renglonesFacturaDos.get(2).getCantidad().doubleValue());
     assertEquals(
         -108320.27151325,
-        restTemplate
+        apiClient
             .getForObject("/api/v1/cuentas-corriente/clientes/1/saldo", BigDecimal.class)
             .doubleValue());
     var recibo =
@@ -1003,20 +972,20 @@ class AppIntegrationTest {
             .idCliente(cliente.getIdCliente())
             .idFormaDePago(1L)
             .build();
-    var reciboDeFactura = restTemplate.postForObject("/api/v1/recibos/clientes", recibo, ReciboTest.class);
+    var reciboDeFactura = apiClient.postForObject("/api/v1/recibos/clientes", recibo, ReciboTest.class);
     assertNotNull(
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/recibos/" + reciboDeFactura.getIdRecibo() + "/reporte", byte[].class));
     assertEquals(recibo, reciboDeFactura);
     assertEquals(
         0.0,
-        restTemplate
+        apiClient
             .getForObject("/api/v1/cuentas-corriente/clientes/1/saldo", BigDecimal.class)
             .doubleValue());
     criteria = BusquedaPedidoCriteria.builder().idSucursal(1L).build();
     requestEntity = new HttpEntity<>(criteria);
     resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -1042,14 +1011,14 @@ class AppIntegrationTest {
     transportistaNuevo.setNombre("Transportista nuevo");
     transportistaNuevo.setTelefono("3795448866");
     transportistaNuevo.setWeb("transportista.com.ar");
-    transportistaNuevo = restTemplate.postForObject("/api/v1/transportistas", transportistaNuevo, TransportistaDTO.class);
+    transportistaNuevo = apiClient.postForObject("/api/v1/transportistas", transportistaNuevo, TransportistaDTO.class);
     assertEquals("Transportista nuevo", transportistaNuevo.getNombre());
     assertEquals("3795448866", transportistaNuevo.getTelefono());
     assertEquals("transportista.com.ar", transportistaNuevo.getWeb());
     BusquedaFacturaVentaCriteria criteria = BusquedaFacturaVentaCriteria.builder().idSucursal(1L).build();
     HttpEntity<BusquedaFacturaVentaCriteria> requestEntity = new HttpEntity<>(criteria);
     var resultadoBusquedaFactura =
-            restTemplate.exchange("/api/v1/facturas/ventas/busqueda/criteria",
+            apiClient.exchange("/api/v1/facturas/ventas/busqueda/criteria",
                             HttpMethod.POST,
                             requestEntity,
                             new ParameterizedTypeReference<PaginaRespuestaRest<FacturaVentaTest>>() {})
@@ -1060,7 +1029,7 @@ class AppIntegrationTest {
     BigDecimal[] cantidadesDeBultos = new BigDecimal[]{new BigDecimal("6"), BigDecimal.TEN};
     TipoBulto[] tipoBulto = new TipoBulto[]{TipoBulto.CAJA, TipoBulto.ATADO};
     var remitoResultante =
-        restTemplate.postForObject(
+        apiClient.postForObject(
             "/api/v1/remitos",
             NuevoRemitoDTO.builder()
                 .idFacturaVenta(new long[] {facturasVenta.getFirst().getIdFactura(), facturasVenta.get(1).getIdFactura()})
@@ -1093,9 +1062,9 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("118"), remitoResultante.getVolumenTotalEnM3());
     assertEquals(new BigDecimal("16"), remitoResultante.getCantidadDeBultos());
     assertEquals(remitoResultante.getNombreTransportista(), transportistaNuevo.getNombre());
-    assertNotNull(restTemplate.getForObject("/api/v1/remitos/" + remitoResultante.getIdRemito() + "/reporte", byte[].class));
+    assertNotNull(apiClient.getForObject("/api/v1/remitos/" + remitoResultante.getIdRemito() + "/reporte", byte[].class));
     resultadoBusquedaFactura =
-            restTemplate
+            apiClient
                     .exchange(
                             "/api/v1/facturas/ventas/busqueda/criteria",
                             HttpMethod.POST,
@@ -1125,7 +1094,7 @@ class AppIntegrationTest {
             .build();
     HttpEntity<BusquedaFacturaVentaCriteria> requestEntity = new HttpEntity<>(criteria);
     var resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/facturas/ventas/busqueda/criteria",
                 HttpMethod.POST,
@@ -1147,9 +1116,9 @@ class AppIntegrationTest {
             .motivo("No funcionan.")
             .build();
     var notaCreditoCalculada =
-        restTemplate.postForObject("/api/v1/notas/credito/calculos", nuevaNotaCreditoDTO, NotaCreditoTest.class);
+        apiClient.postForObject("/api/v1/notas/credito/calculos", nuevaNotaCreditoDTO, NotaCreditoTest.class);
     var notaCreditoGuardada =
-        restTemplate.postForObject("/api/v1/notas/credito/factura", nuevaNotaCreditoDTO, NotaCreditoTest.class);
+        apiClient.postForObject("/api/v1/notas/credito/factura", nuevaNotaCreditoDTO, NotaCreditoTest.class);
     assertEquals(TipoDeComprobante.NOTA_CREDITO_X, notaCreditoCalculada.getTipoComprobante());
     BusquedaNotaCriteria criteriaNota =
         BusquedaNotaCriteria.builder()
@@ -1158,7 +1127,7 @@ class AppIntegrationTest {
             .build();
     HttpEntity<BusquedaNotaCriteria> requestEntityNota = new HttpEntity<>(criteriaNota);
     var resultadoBusquedaNota =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/notas/credito/busqueda/criteria",
                 HttpMethod.POST,
@@ -1169,7 +1138,7 @@ class AppIntegrationTest {
     var notasRecuperadas = resultadoBusquedaNota.getContent();
     List<RenglonNotaCreditoTest> renglones =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/notas/renglones/credito/" + notasRecuperadas.getFirst().getIdNota(),
                 RenglonNotaCreditoTest[].class));
     assertNotNull(renglones);
@@ -1192,10 +1161,10 @@ class AppIntegrationTest {
     assertEquals(0.0, notaCreditoGuardada.getIva21Neto().doubleValue());
     assertEquals(BigDecimal.ZERO, notaCreditoGuardada.getIva105Neto());
     assertEquals(new BigDecimal("680.000000000000000000000000000000"), notaCreditoGuardada.getTotal());
-    assertNotNull(restTemplate.getForObject("/api/v1/notas/1/reporte", byte[].class));
+    assertNotNull(apiClient.getForObject("/api/v1/notas/1/reporte", byte[].class));
     assertEquals(
             655.0,
-            restTemplate.getForObject("/api/v1/cuentas-corriente/clientes/1/saldo", BigDecimal.class).doubleValue());
+            apiClient.getForObject("/api/v1/cuentas-corriente/clientes/1/saldo", BigDecimal.class).doubleValue());
   }
 
   @Test
@@ -1213,40 +1182,40 @@ class AppIntegrationTest {
             .recaptcha("111111")
             .nombreFiscal("theRedWolf")
             .build();
-    restTemplate.postForObject("/api/v1/registracion", registro, Void.class);
+    apiClient.postForObject("/api/v1/registracion", registro, Void.class);
     this.iniciarSesionComoAdministrador();
-    UsuarioTest usuario = restTemplate.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
+    UsuarioTest usuario = apiClient.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
     assertEquals("Sansa María", usuario.getNombre());
     assertEquals("Stark", usuario.getApellido());
     assertTrue(usuario.isHabilitado());
-    var cliente = restTemplate.getForObject("/api/v1/clientes/2", ClienteTest.class);
+    var cliente = apiClient.getForObject("/api/v1/clientes/2", ClienteTest.class);
     assertEquals("theRedWolf", cliente.getNombreFiscal());
     assertEquals(0.0, cliente.getMontoCompraMinima().doubleValue());
     assertFalse(cliente.isPuedeComprarAPlazo());
     var cuentaCorrienteCliente =
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/cuentas-corriente/clientes/" + cliente.getIdCliente(),
             CuentaCorrienteCliente.class);
     assertNotNull(cuentaCorrienteCliente);
     assertEquals(0.0, cuentaCorrienteCliente.getSaldo().doubleValue());
     cliente.setUbicacionFacturacion(UbicacionTest.builder().idLocalidad(2L).idProvincia(2L).build());
     cliente.setPuedeComprarAPlazo(true);
-    restTemplate.put("/api/v1/clientes", cliente);
+    apiClient.put("/api/v1/clientes", cliente);
     this.token =
-        restTemplate
+        apiClient
             .postForEntity(
                 "/api/v1/login",
                 new Credencial(usuario.getUsername(), "caraDeMala"),
                 String.class)
             .getBody();
     assertNotNull(this.token);
-    restTemplate.postForObject("/api/v1/carrito-compra/productos/1?cantidad=5", null, ItemCarritoCompra.class);
-    restTemplate.postForObject("/api/v1/carrito-compra/productos/2?cantidad=9", null, ItemCarritoCompra.class);
-    var item1 = restTemplate.getForObject("/api/v1/carrito-compra/productos/1/sucursales/1", ItemCarritoCompra.class);
+    apiClient.postForObject("/api/v1/carrito-compra/productos/1?cantidad=5", null, ItemCarritoCompra.class);
+    apiClient.postForObject("/api/v1/carrito-compra/productos/2?cantidad=9", null, ItemCarritoCompra.class);
+    var item1 = apiClient.getForObject("/api/v1/carrito-compra/productos/1/sucursales/1", ItemCarritoCompra.class);
     assertNotNull(item1);
     assertEquals(1L, item1.getProducto().getIdProducto().longValue());
     assertEquals(5, item1.getCantidad().doubleValue());
-    var item2 = restTemplate.getForObject("/api/v1/carrito-compra/productos/2/sucursales/1", ItemCarritoCompra.class);
+    var item2 = apiClient.getForObject("/api/v1/carrito-compra/productos/2/sucursales/1", ItemCarritoCompra.class);
     assertNotNull(item2);
     assertEquals(2L, item2.getProducto().getIdProducto().longValue());
     assertEquals(9, item2.getCantidad().doubleValue());
@@ -1256,7 +1225,7 @@ class AppIntegrationTest {
                 .tipoDeEnvio(TipoDeEnvio.USAR_UBICACION_FACTURACION)
                 .build();
     var pedido =
-        restTemplate.postForObject(
+        apiClient.postForObject(
             "/api/v1/carrito-compra", nuevaOrdenDePagoDTO, PedidoTest.class);
     assertNotNull(pedido);
     assertEquals(14, pedido.getCantidadArticulos().doubleValue());
@@ -1264,7 +1233,7 @@ class AppIntegrationTest {
     assertEquals(EstadoPedido.ABIERTO, pedido.getEstado());
     List<RenglonPedidoTest> renglonesDelPedido =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                 "/api/v1/pedidos/" + pedido.getIdPedido() + "/renglones",
                 RenglonPedidoTest[].class));
     assertEquals(2, renglonesDelPedido.size());
@@ -1291,13 +1260,13 @@ class AppIntegrationTest {
   @Order(13)
   void testEscenarioCerrarCaja1() {
     this.iniciarSesionComoAdministrador();
-    var sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    var sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertNotNull(sucursales);
     assertEquals(1, sucursales.size());
     var criteriaParaBusquedaCaja = BusquedaCajaCriteria.builder().idSucursal(sucursales.getFirst().getIdSucursal()).build();
     HttpEntity<BusquedaCajaCriteria> requestEntityParaProveedores = new HttpEntity<>(criteriaParaBusquedaCaja);
     var resultadosBusquedaCaja =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/cajas/busqueda/criteria",
                 HttpMethod.POST,
@@ -1308,11 +1277,11 @@ class AppIntegrationTest {
     var cajasRecuperadas = resultadosBusquedaCaja.getContent();
     assertEquals(1, cajasRecuperadas.size());
     assertEquals(EstadoCaja.ABIERTA, cajasRecuperadas.getFirst().getEstado());
-    restTemplate.put(
+    apiClient.put(
         "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/cierre?monto=5276.66",
         null);
     resultadosBusquedaCaja =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/cajas/busqueda/criteria",
                 HttpMethod.POST,
@@ -1326,7 +1295,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("1000.000000000000000"), cajasRecuperadas.getFirst().getSaldoApertura());
     List<MovimientoCaja> movimientoCajas =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/cajas/"
                     + cajasRecuperadas.getFirst().getIdCaja()
                     + "/movimientos?idFormaDePago=1",
@@ -1336,7 +1305,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("-500.000000000000000"), movimientoCajas.get(1).getMonto());
     movimientoCajas =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/cajas/"
                     + cajasRecuperadas.getFirst().getIdCaja()
                     + "/movimientos?idFormaDePago=2",
@@ -1345,12 +1314,12 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("-554.540000000000000"), movimientoCajas.getFirst().getMonto());
     assertEquals(
         new BigDecimal("108820.271513250000000"),
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/saldo-afecta-caja",
             BigDecimal.class));
     assertEquals(
         new BigDecimal("108265.731513250000000"),
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/saldo-sistema",
             BigDecimal.class));
   }
@@ -1360,12 +1329,12 @@ class AppIntegrationTest {
   @Order(14)
   void testEscenarioCerrarCaja2() {
     this.iniciarSesionComoAdministrador();
-    var sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    var sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertEquals(1, sucursales.size());
     var criteriaParaBusquedaCaja = BusquedaCajaCriteria.builder().idSucursal(sucursales.getFirst().getIdSucursal()).build();
     HttpEntity<BusquedaCajaCriteria> requestEntityParaProveedores = new HttpEntity<>(criteriaParaBusquedaCaja);
     var resultadosBusquedaCaja =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/cajas/busqueda/criteria",
                 HttpMethod.POST,
@@ -1376,12 +1345,12 @@ class AppIntegrationTest {
     var cajasRecuperadas = resultadosBusquedaCaja.getContent();
     assertEquals(1, cajasRecuperadas.size());
     assertEquals(EstadoCaja.CERRADA, cajasRecuperadas.getFirst().getEstado());
-    restTemplate.put(
+    apiClient.put(
             "/api/v1/cajas/"
                 + cajasRecuperadas.getFirst().getIdCaja() + "/reapertura?monto=1100",
             null);
     resultadosBusquedaCaja =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/cajas/busqueda/criteria",
                 HttpMethod.POST,
@@ -1400,11 +1369,11 @@ class AppIntegrationTest {
             .idSucursal(1L)
             .idFormaDePago(1L)
             .build();
-    var gasto = restTemplate.postForObject("/api/v1/gastos", nuevoGasto, GastoTest.class);
+    var gasto = apiClient.postForObject("/api/v1/gastos", nuevoGasto, GastoTest.class);
     assertNotNull(gasto);
     List<MovimientoCaja> movimientoCajas =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/cajas/"
                     + cajasRecuperadas.getFirst().getIdCaja()
                     + "/movimientos?idFormaDePago=1",
@@ -1415,7 +1384,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("-500.000000000000000"), movimientoCajas.get(2).getMonto());
     movimientoCajas =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/cajas/"
                     + cajasRecuperadas.getFirst().getIdCaja()
                     + "/movimientos?idFormaDePago=2",
@@ -1424,12 +1393,12 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("-554.540000000000000"), movimientoCajas.getFirst().getMonto());
     assertEquals(
         new BigDecimal("108170.271513250000000"),
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/saldo-afecta-caja",
             BigDecimal.class));
     assertEquals(
         new BigDecimal("107615.731513250000000"),
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/saldo-sistema",
             BigDecimal.class));
   }
@@ -1442,7 +1411,7 @@ class AppIntegrationTest {
     BusquedaProductoCriteria productosCriteria = BusquedaProductoCriteria.builder().build();
     HttpEntity<BusquedaProductoCriteria> requestEntityProductos = new HttpEntity<>(productosCriteria);
     var resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -1457,7 +1426,7 @@ class AppIntegrationTest {
     var pedidoCriteria = BusquedaPedidoCriteria.builder().idSucursal(1L).estadoPedido(EstadoPedido.ABIERTO).build();
     HttpEntity<BusquedaPedidoCriteria> requestEntity = new HttpEntity<>(pedidoCriteria);
     var resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -1469,7 +1438,7 @@ class AppIntegrationTest {
     assertEquals(1, pedidosRecuperados.size());
     var renglones =
         Arrays.asList(
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/facturas/ventas/renglones/pedidos/"
                     + pedidosRecuperados.getFirst().getIdPedido()
                     + "?tipoDeComprobante=FACTURA_X",
@@ -1496,7 +1465,7 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("900.000000000000000"), renglones.get(1).getGananciaNeto());
     assertEquals(new BigDecimal("6050.000000000000000000000000000000"), renglones.get(1).getImporteAnterior());
     assertEquals(new BigDecimal("4000.000000000000000000000000000000"), renglones.get(1).getImporte());
-    var cliente = restTemplate.getForObject("/api/v1/clientes/2", ClienteTest.class);
+    var cliente = apiClient.getForObject("/api/v1/clientes/2", ClienteTest.class);
     assertNotNull(cliente);
     int[] indices = new int[] {0};
     NuevaFacturaVentaDTO nuevaFacturaVentaDTO =
@@ -1508,12 +1477,12 @@ class AppIntegrationTest {
             .descuentoPorcentaje(new BigDecimal("25"))
             .indices(indices)
             .build();
-    restTemplate.postForObject("/api/v1/facturas/ventas/pedidos/" + pedidosRecuperados.getFirst().getIdPedido(),
+    apiClient.postForObject("/api/v1/facturas/ventas/pedidos/" + pedidosRecuperados.getFirst().getIdPedido(),
             nuevaFacturaVentaDTO, FacturaVenta[].class);
     pedidoCriteria = BusquedaPedidoCriteria.builder().idSucursal(1L).estadoPedido(EstadoPedido.CERRADO).build();
     requestEntity = new HttpEntity<>(pedidoCriteria);
     resultadoBusquedaPedido =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/pedidos/busqueda/criteria",
                 HttpMethod.POST,
@@ -1525,7 +1494,7 @@ class AppIntegrationTest {
     assertEquals(2, pedidosRecuperados.size());
     assertEquals(EstadoPedido.CERRADO, pedidosRecuperados.getFirst().getEstado());
     resultadoBusqueda =
-        restTemplate
+        apiClient
             .exchange(
                 "/api/v1/productos/busqueda/criteria/sucursales/1",
                 HttpMethod.POST,
@@ -1539,7 +1508,7 @@ class AppIntegrationTest {
     RestClientResponseException thrown =
         assertThrows(
             RestClientResponseException.class,
-            () -> restTemplate.put("/api/v1/pedidos/2", null));
+            () -> apiClient.put("/api/v1/pedidos/2", null));
     assertNotNull(thrown.getMessage());
     assertTrue(thrown.getMessage()
             .contains(messageSource.getMessage(
@@ -1553,9 +1522,9 @@ class AppIntegrationTest {
   @Order(16)
   void testEscenarioActualizarStockParaDosSucursales() {
     this.iniciarSesionComoAdministrador();
-    var clienteParaEditar = restTemplate.getForObject("/api/v1/clientes/2", ClienteTest.class);
+    var clienteParaEditar = apiClient.getForObject("/api/v1/clientes/2", ClienteTest.class);
     clienteParaEditar.setPuedeComprarAPlazo(true);
-    restTemplate.put("/api/v1/clientes", clienteParaEditar);
+    apiClient.put("/api/v1/clientes", clienteParaEditar);
     SucursalTest sucursalNueva =
             SucursalTest.builder()
                     .nombre("Sucursal Centrica")
@@ -1564,27 +1533,27 @@ class AppIntegrationTest {
                     .idFiscal(30711184569L)
                     .ubicacion(UbicacionTest.builder().idLocalidad(1L).idProvincia(1L).build())
                     .build();
-    var sucursalRecuperada = restTemplate.postForObject("/api/v1/sucursales", sucursalNueva, SucursalTest.class);
+    var sucursalRecuperada = apiClient.postForObject("/api/v1/sucursales", sucursalNueva, SucursalTest.class);
     assertEquals(sucursalNueva, sucursalRecuperada);
     var configuracionSucursal =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/" + sucursalRecuperada.getIdSucursal(),
                     ConfiguracionSucursal.class);
     configuracionSucursal.setPuntoDeRetiro(true);
-    restTemplate.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
+    apiClient.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
     configuracionSucursal =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/" + sucursalRecuperada.getIdSucursal(),
                     ConfiguracionSucursal.class);
     assertTrue(configuracionSucursal.isPuntoDeRetiro());
     assertFalse(configuracionSucursal.isComparteStock());
-    var sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    var sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertFalse(sucursales.isEmpty());
     assertEquals(2, sucursales.size());
     var productosCriteria = BusquedaProductoCriteria.builder().descripcion("Corta Papas - Vegetales").build();
     HttpEntity<BusquedaProductoCriteria> requestEntityProductos = new HttpEntity<>(productosCriteria);
     var resultadoBusqueda =
-            restTemplate.exchange(
+            apiClient.exchange(
                             "/api/v1/productos/busqueda/criteria/sucursales/1",
                             HttpMethod.POST,
                             requestEntityProductos,
@@ -1616,9 +1585,9 @@ class AppIntegrationTest {
             .porcentajeBonificacionPrecio(new BigDecimal("20"))
             .paraCatalogo(true)
             .build();
-    restTemplate.put("/api/v1/productos", productoParaActualizar);
+    apiClient.put("/api/v1/productos", productoParaActualizar);
     var productoParaControlarStock =
-        restTemplate.getForObject(
+        apiClient.getForObject(
             "/api/v1/productos/" + resultadoBusqueda.getContent().getFirst().getIdProducto() + "/sucursales/1",
             ProductoTest.class);
     assertEquals(140, productoParaControlarStock.getCantidadTotalEnSucursales().doubleValue());
@@ -1629,17 +1598,17 @@ class AppIntegrationTest {
   @Order(17)
   void testEscenarioPedidoConStockDeDosSucursales() {
     this.iniciarSesionComoAdministrador();
-    UsuarioTest usuario = restTemplate.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
+    UsuarioTest usuario = apiClient.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
     this.token =
-        restTemplate
+        apiClient
             .postForEntity(
                 "/api/v1/login",
                 new Credencial(usuario.getUsername(), "caraDeMala"),
                 String.class)
             .getBody();
     assertNotNull(this.token);
-    restTemplate.postForObject("/api/v1/carrito-compra/productos/4?cantidad=50", null, ItemCarritoCompra.class);
-    var item1 = restTemplate.getForObject("/api/v1/carrito-compra/productos/4/sucursales/1", ItemCarritoCompra.class);
+    apiClient.postForObject("/api/v1/carrito-compra/productos/4?cantidad=50", null, ItemCarritoCompra.class);
+    var item1 = apiClient.getForObject("/api/v1/carrito-compra/productos/4/sucursales/1", ItemCarritoCompra.class);
     assertNotNull(item1);
     assertEquals(4L, item1.getProducto().getIdProducto().longValue());
     assertEquals(50, item1.getCantidad().doubleValue());
@@ -1650,36 +1619,36 @@ class AppIntegrationTest {
     RestClientResponseException thrown =
             assertThrows(
                     RestClientResponseException.class,
-                    () -> restTemplate.postForObject("/api/v1/carrito-compra", nuevaOrdenDePagoDTO, PedidoTest.class));
+                    () -> apiClient.postForObject("/api/v1/carrito-compra", nuevaOrdenDePagoDTO, PedidoTest.class));
     assertNotNull(thrown.getMessage());
     assertTrue(thrown.getMessage().contains(messageSource.getMessage("mensaje_pedido_sin_stock",
             null, Locale.getDefault())));
     this.iniciarSesionComoAdministrador();
     ConfiguracionSucursal configuracionSucursal =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/2",
                     ConfiguracionSucursal.class);
     configuracionSucursal.setComparteStock(true);
-    restTemplate.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
+    apiClient.put("/api/v1/configuraciones-sucursal", configuracionSucursal);
     configuracionSucursal =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/configuraciones-sucursal/2",
                     ConfiguracionSucursal.class);
     assertTrue(configuracionSucursal.isPuntoDeRetiro());
     assertTrue(configuracionSucursal.isComparteStock());
-    usuario = restTemplate.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
-    this.token = restTemplate.postForEntity(
+    usuario = apiClient.getForObject("/api/v1/usuarios/4", UsuarioTest.class);
+    this.token = apiClient.postForEntity(
                     "/api/v1/login",
                     new Credencial(usuario.getUsername(), "caraDeMala"),
                     String.class)
             .getBody();
     assertNotNull(this.token);
-    var pedido = restTemplate.postForObject("/api/v1/carrito-compra", nuevaOrdenDePagoDTO, PedidoTest.class);
+    var pedido = apiClient.postForObject("/api/v1/carrito-compra", nuevaOrdenDePagoDTO, PedidoTest.class);
     assertEquals(new BigDecimal("50.000000000000000") , pedido.getCantidadArticulos());
     this.iniciarSesionComoAdministrador();
     BusquedaProductoCriteria productosCriteria = BusquedaProductoCriteria.builder().descripcion("Corta Papas - Vegetales").build();
     HttpEntity<BusquedaProductoCriteria> requestEntityProductos = new HttpEntity<>(productosCriteria);
-    var resultadoBusqueda = restTemplate.exchange(
+    var resultadoBusqueda = apiClient.exchange(
                     "/api/v1/productos/busqueda/criteria/sucursales/1",
                     HttpMethod.POST,
                     requestEntityProductos,
@@ -1687,7 +1656,7 @@ class AppIntegrationTest {
             .getBody();
     assertNotNull(resultadoBusqueda);
     var productoParaControlarStock =
-            restTemplate.getForObject(
+            apiClient.getForObject(
                     "/api/v1/productos/" + resultadoBusqueda.getContent().getFirst().getIdProducto() + "/sucursales/1",
                     ProductoTest.class);
     assertEquals(90, productoParaControlarStock.getCantidadTotalEnSucursales().doubleValue());
@@ -1705,7 +1674,7 @@ class AppIntegrationTest {
     this.iniciarSesionComoAdministrador();
     var pedidoCriteria = BusquedaPedidoCriteria.builder().idSucursal(1L).estadoPedido(EstadoPedido.ABIERTO).build();
     HttpEntity<BusquedaPedidoCriteria> requestEntity = new HttpEntity<>(pedidoCriteria);
-    var resultadoBusquedaPedido = restTemplate.exchange(
+    var resultadoBusquedaPedido = apiClient.exchange(
                     "/api/v1/pedidos/busqueda/criteria",
                     HttpMethod.POST,
                     requestEntity,
@@ -1714,7 +1683,7 @@ class AppIntegrationTest {
     assertNotNull(resultadoBusquedaPedido);
     var pedidosRecuperados = resultadoBusquedaPedido.getContent();
     assertEquals(1, pedidosRecuperados.size());
-    var renglones = Arrays.asList(restTemplate.getForObject(
+    var renglones = Arrays.asList(apiClient.getForObject(
             "/api/v1/facturas/ventas/renglones/pedidos/" + pedidosRecuperados.getFirst().getIdPedido()
                     + "?tipoDeComprobante=FACTURA_X",
             RenglonFactura[].class));
@@ -1740,7 +1709,7 @@ class AppIntegrationTest {
                     .descuentoPorcentaje(new BigDecimal("25"))
                     .indices(indices)
                     .build();
-    restTemplate.postForObject("/api/v1/facturas/ventas/pedidos/" + pedidosRecuperados.getFirst().getIdPedido(),
+    apiClient.postForObject("/api/v1/facturas/ventas/pedidos/" + pedidosRecuperados.getFirst().getIdPedido(),
             nuevaFacturaVentaDTO, FacturaVenta[].class);
   }
 
@@ -1751,7 +1720,7 @@ class AppIntegrationTest {
     this.iniciarSesionComoAdministrador();
     BusquedaProductoCriteria productosCriteria = BusquedaProductoCriteria.builder().build();
     HttpEntity<BusquedaProductoCriteria> requestEntityProductos = new HttpEntity<>(productosCriteria);
-    var resultadoBusqueda = restTemplate.exchange(
+    var resultadoBusqueda = apiClient.exchange(
                     "/api/v1/productos/busqueda/criteria/sucursales/1",
                     HttpMethod.POST,
                     requestEntityProductos,
@@ -1763,12 +1732,12 @@ class AppIntegrationTest {
     assertEquals(new BigDecimal("90.000000000000000"), productosRecuperados.get(1).getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("0E-15"), productosRecuperados.get(2).getCantidadTotalEnSucursales());
     assertEquals(new BigDecimal("4.000000000000000"), productosRecuperados.get(3).getCantidadTotalEnSucursales());
-    List<SucursalTest> sucursales = Arrays.asList(restTemplate.getForObject("/api/v1/sucursales", SucursalTest[].class));
+    List<SucursalTest> sucursales = Arrays.asList(apiClient.getForObject("/api/v1/sucursales", SucursalTest[].class));
     assertEquals(2, sucursales.size());
     BusquedaCajaCriteria criteriaParaBusquedaCaja =
         BusquedaCajaCriteria.builder().idSucursal(sucursales.getFirst().getIdSucursal()).build();
     HttpEntity<BusquedaCajaCriteria> requestEntityParaProveedores = new HttpEntity<>(criteriaParaBusquedaCaja);
-    var resultadosBusquedaCaja = restTemplate.exchange(
+    var resultadosBusquedaCaja = apiClient.exchange(
                     "/api/v1/cajas/busqueda/criteria",
                     HttpMethod.POST,
                     requestEntityParaProveedores,
@@ -1778,12 +1747,12 @@ class AppIntegrationTest {
     var cajasRecuperadas = resultadosBusquedaCaja.getContent();
     assertEquals(1, cajasRecuperadas.size());
     assertEquals(EstadoCaja.ABIERTA, cajasRecuperadas.getFirst().getEstado());
-    restTemplate.put(
+    apiClient.put(
         "/api/v1/cajas/" + cajasRecuperadas.getFirst().getIdCaja() + "/cierre?monto=5276.66",
         null);
     requestEntityParaProveedores = new HttpEntity<>(criteriaParaBusquedaCaja);
     resultadosBusquedaCaja =
-        restTemplate.exchange(
+        apiClient.exchange(
                 "/api/v1/cajas/busqueda/criteria",
                 HttpMethod.POST,
                 requestEntityParaProveedores,
@@ -1793,5 +1762,87 @@ class AppIntegrationTest {
     cajasRecuperadas = resultadosBusquedaCaja.getContent();
     assertEquals(1, cajasRecuperadas.size());
     assertEquals(EstadoCaja.CERRADA, cajasRecuperadas.getFirst().getEstado());
+  }
+
+  private static final class ApiTestClient {
+
+    private final RestClient restClient;
+
+    private ApiTestClient(int port, Supplier<String> tokenSupplier, JsonMapper jsonMapper) {
+      restClient =
+          RestClient.builder()
+              .baseUrl("http://localhost:" + port)
+              .configureMessageConverters(
+                  converters ->
+                      converters
+                          .registerDefaults()
+                          .withJsonConverter(new JacksonJsonHttpMessageConverter(jsonMapper)))
+              .requestInterceptor(
+                  (request, body, execution) -> {
+                    request.getHeaders().set("Authorization", "Bearer " + tokenSupplier.get());
+                    return execution.execute(request, body);
+                  })
+              .defaultStatusHandler(
+                  status -> status.is4xxClientError() || status.is5xxServerError(),
+                  (request, response) -> {
+                    String message = IOUtils.toString(response.getBody(), Charset.defaultCharset());
+                    throw new RestClientResponseException(
+                        message,
+                        response.getStatusCode(),
+                        response.getStatusText(),
+                        response.getHeaders(),
+                        null,
+                        Charset.defaultCharset());
+                  })
+              .build();
+    }
+
+    private <T> ResponseEntity<T> postForEntity(
+        String uri, Object requestBody, Class<T> responseType) {
+      return request(HttpMethod.POST, uri, new HttpEntity<>(requestBody))
+          .retrieve()
+          .toEntity(responseType);
+    }
+
+    private <T> T postForObject(String uri, Object requestBody, Class<T> responseType) {
+      return request(HttpMethod.POST, uri, new HttpEntity<>(requestBody))
+          .retrieve()
+          .body(responseType);
+    }
+
+    private <T> T getForObject(String uri, Class<T> responseType) {
+      return request(HttpMethod.GET, uri, null).retrieve().body(responseType);
+    }
+
+    private void put(String uri, Object requestBody) {
+      request(HttpMethod.PUT, uri, new HttpEntity<>(requestBody))
+          .retrieve()
+          .toBodilessEntity();
+    }
+
+    private <T> ResponseEntity<T> exchange(
+        String uri, HttpMethod method, HttpEntity<?> requestEntity, Class<T> responseType) {
+      return request(method, uri, requestEntity).retrieve().toEntity(responseType);
+    }
+
+    private <T> ResponseEntity<T> exchange(
+        String uri,
+        HttpMethod method,
+        HttpEntity<?> requestEntity,
+        ParameterizedTypeReference<T> responseType) {
+      return request(method, uri, requestEntity).retrieve().toEntity(responseType);
+    }
+
+    private RestClient.RequestBodySpec request(
+        HttpMethod method, String uri, HttpEntity<?> requestEntity) {
+      RestClient.RequestBodySpec request = restClient.method(method).uri(uri);
+      if (requestEntity != null) {
+        request.headers(headers -> headers.addAll(requestEntity.getHeaders()));
+        if (requestEntity.getBody() != null) {
+          request.body(requestEntity.getBody());
+        }
+      }
+      return request;
+    }
   }
 }

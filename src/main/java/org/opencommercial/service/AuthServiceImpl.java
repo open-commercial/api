@@ -13,10 +13,9 @@ import org.opencommercial.repository.TokenAccesoExcluidoRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.MessageSource;
-import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.web.client.RestClient;
 
 import javax.crypto.spec.SecretKeySpec;
 import java.time.LocalDateTime;
@@ -31,7 +30,7 @@ import java.util.Locale;
 @Slf4j
 public class AuthServiceImpl implements AuthService {
 
-  private final RestTemplate restTemplate;
+  private final RestClient restClient;
   private final TokenAccesoExcluidoRepository tokenAccesoExcluidoRepository;
   private static final String URL_RECAPTCHA = "https://www.google.com/recaptcha/api/siteverify";
   private static final String BEARER_TOKEN_PREFIX = "Bearer";
@@ -50,10 +49,10 @@ public class AuthServiceImpl implements AuthService {
   private String jwtSecretKey;
 
   @Autowired
-  public AuthServiceImpl(RestTemplate restTemplate,
+  public AuthServiceImpl(RestClient.Builder restClientBuilder,
                          MessageSource messageSource,
                          TokenAccesoExcluidoRepository tokenAccesoExcluidoRepository) {
-    this.restTemplate = restTemplate;
+    this.restClient = restClientBuilder.build();
     this.messageSource = messageSource;
     this.tokenAccesoExcluidoRepository = tokenAccesoExcluidoRepository;
   }
@@ -121,9 +120,11 @@ public class AuthServiceImpl implements AuthService {
       ReCaptchaResponse reCaptchaResponse = null;
       try {
         reCaptchaResponse =
-            restTemplate
-                .exchange(URL_RECAPTCHA + params, HttpMethod.POST, null, ReCaptchaResponse.class)
-                .getBody();
+            restClient
+                .post()
+                .uri(URL_RECAPTCHA + params)
+                .retrieve()
+                .body(ReCaptchaResponse.class);
       } catch (RestClientException ex) {
         log.warn(ex.getMessage());
       }

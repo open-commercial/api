@@ -2,7 +2,7 @@
 
 ## Build, test, and analysis
 
-This is a Maven Spring Boot application targeting Java 21. Run commands from the repository root:
+This is a Maven Spring Boot application targeting Java 25. Run commands from the repository root:
 
 ```bash
 # Compile, run tests, generate JaCoCo coverage, and package
